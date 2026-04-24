@@ -57,9 +57,9 @@ CHASE_X  = 3050
 CHASE_W  = 300
 CHASE_D  = 200
 
-# Bathroom (front-left, under mezzanine)
+# Bathroom (front-left, under mezzanine — bigger, fills to estrade)
 BATH_W   = 1700
-BATH_D   = 2000
+BATH_D   = 2800
 BATH_H   = 2300
 BATH_DOOR_W = 700
 
@@ -69,9 +69,9 @@ MEZZ_Z     = BATH_H
 MEZZ_RAIL  = 1000
 MEZZ_RAIL_T = 40
 
-# Estrade (stuck to bathroom back, same width)
+# Estrade (stuck to bathroom AND back wall, fills remaining depth)
 ESTRADE_H = 900
-ESTRADE_D = 1200
+ESTRADE_D = ROOM_D - BATH_D - PART_T
 ESTRADE_W = BATH_W
 
 # Desk (compact, on estrade surface)
@@ -299,8 +299,8 @@ doc.recompute(); o = Arch.makeEquipment(b); o.Label="WC"; _sv(o,(0.96,0.96,0.96)
 b = _ap("_Sink", _box(FURN_GAP, 750, 0, 450, 400, 850), (0.94,0.94,0.94))
 doc.recompute(); o = Arch.makeEquipment(b); o.Label="Bathroom_Sink"; _sv(o,(0.94,0.94,0.94)); F.append(o)
 
-# Shower — RIGHT side of bathroom (near x=BATH_W)
-b = _ap("_Shower", _box(BATH_W-900-FURN_GAP, FURN_GAP, 0, 900, 900, 50), (0.92,0.92,0.92))
+# Shower — BACK of bathroom (behind ladder wall / partition)
+b = _ap("_Shower", _box(FURN_GAP, BATH_D-900-FURN_GAP, 0, 900, 900, 50), (0.92,0.92,0.92))
 doc.recompute(); o = Arch.makeEquipment(b); o.Label="Shower"; _sv(o,(0.92,0.92,0.92)); F.append(o)
 
 doc.recompute()
