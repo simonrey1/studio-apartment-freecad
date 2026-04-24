@@ -1,0 +1,548 @@
+"""
+FreeCAD BIM Macro: Studio Apartment V2 — Kitchen on window wall
+===============================================================
+Layout (top view, Y = front→back):
+  ┌─────────────────────────────────────────────┐
+  │ Back wall  (window + kitchen along wall)    │  y = ROOM_D
+  │                                             │
+  │       Sofa         living area              │
+  │                                             │
+  │ ┌──────────┐                                │
+  │ │ Bathroom │  estrade+WM ──── Door ────────│  y = 0 (front wall)
+  │ │ (mezz ↑) │                                │
+  └─┴──────────┴────────────────────────────────┘
+  x=0                                      x=ROOM_W
+
+Run inside FreeCAD 0.21+:  Macro → Execute Macro → select this file.
+"""
+
+import FreeCAD as App
+import Part
+import Draft
+import Arch
+
+V = App.Vector
+
+# ──────────────────────────────────────────────────────────────
+#  DIMENSIONS  (mm)
+# ──────────────────────────────────────────────────────────────
+
+ROOM_W   = 4460      # 446 cm  — sofa wall to mezzanine wall
+ROOM_D   = 4700      # 470 cm  — window wall to door wall
+H_MAX    = 3940      # 394 cm  — ceiling max (tall side)
+H_MIN    = 2500      # 250 cm  — ceiling lowest (short side)
+FLAT_W   = 1640
+
+WALL_T   = 150
+PART_T   = 100
+SLAB_T   = 150
+
+# Entry door — at the RIGHT end of the front wall (after kitchen)
+DOOR_W   = 830
+DOOR_H   = 2040
+DOOR_X   = ROOM_W - DOOR_W - 100
+
+# Window (back wall — shared with kitchen)
+WIN_W    = 1200
+WIN_H    = 1000
+WIN_SILL = 1200
+WIN_X    = 600
+
+# Velux
+VELUX_W  = 800
+VELUX_H  = 1200
+
+# Pipe chase
+CHASE_X  = 3050
+CHASE_W  = 300
+CHASE_D  = 200
+
+# Bathroom (front-left, under mezzanine)
+BATH_W   = 1700
+BATH_D   = 2000
+BATH_H   = 2300
+BATH_DOOR_W = 700
+
+# Mezzanine
+MEZZ_SLAB  = 200
+MEZZ_Z     = BATH_H
+MEZZ_RAIL  = 1000
+MEZZ_RAIL_T = 40
+
+# Estrade (stuck to bathroom back, same width)
+ESTRADE_H = 900
+ESTRADE_D = 1200
+ESTRADE_W = BATH_W
+
+# Desk (compact, on estrade surface)
+DESK_W   = 800
+DESK_D   = 500
+DESK_H   = 750
+DESK_LEG = 30
+
+# Storage — wall-mounted high in corner (left wall + back wall)
+STOR_W   = 600
+STOR_D   = 300
+STOR_H   = 1200
+STOR_X   = 50
+
+# Kitchen (BACK wall, right of window)
+KITCHEN_START = WIN_X + WIN_W + 200   # starts after window
+KITCHEN_END   = ROOM_W - 100
+COUNTER_D     = 600
+COUNTER_H     = 900
+UPPER_CAB_H   = 700
+UPPER_CAB_Z   = 1400
+FRIDGE_W, FRIDGE_D, FRIDGE_H = 600, 600, 1800
+MW_W, MW_D, MW_H             = 500, 400, 300
+
+# Washing machine (under estrade)
+WM_W, WM_D, WM_H = 600, 600, 850
+
+# Sofa (living room)
+SOFA_W, SOFA_D, SOFA_SEAT_H, SOFA_BACK_H = 1800, 800, 420, 700
+
+# Bed
+BED_W    = 1400
+BED_D    = 1900
+BED_H    = 200
+
+# Misc
+AC_W, AC_D, AC_H          = 900, 220, 300
+LIGHT_W, LIGHT_D, LIGHT_H = 80, 100, 250
+PANEL_W, PANEL_D, PANEL_H = 300, 60, 400
+FURN_GAP = 50
+FRAME    = 50
+
+
+# ──────────────────────────────────────────────────────────────
+#  HELPERS
+# ──────────────────────────────────────────────────────────────
+
+def _ml(p1, p2):
+    fn = getattr(Draft, "make_line", None) or Draft.makeLine
+    return fn(p1, p2)
+
+def _mw(pts, closed=True):
+    fn = getattr(Draft, "make_wire", None) or Draft.makeWire
+    return fn(pts, closed=closed)
+
+def _mr(length, height, placement=None):
+    fn = getattr(Draft, "make_rectangle", None) or Draft.makeRectangle
+    r = fn(length, height)
+    if placement:
+        r.Placement = placement
+    return r
+
+def _mt(strings, point):
+    fn = getattr(Draft, "make_text", None) or Draft.makeText
+    return fn(strings, point)
+
+def _sv(obj, color=None, transparency=0):
+    vo = getattr(obj, "ViewObject", None)
+    if vo is None:
+        return
+    if color:
+        vo.ShapeColor = color
+    if transparency:
+        vo.Transparency = transparency
+
+def _ap(name, shape, color=None, transparency=0):
+    obj = doc.addObject("Part::Feature", name)
+    obj.Shape = shape
+    _sv(obj, color, transparency)
+    return obj
+
+def _box(x, y, z, lx, ly, lz):
+    return Part.makeBox(lx, ly, lz, V(x, y, z))
+
+
+# ──────────────────────────────────────────────────────────────
+doc = App.newDocument("StudioApartment_V2")
+S = []   # structural
+F = []   # furniture
+WALL_CLR = (0.93, 0.91, 0.87)
+PART_CLR = (0.90, 0.88, 0.85)
+
+
+# ═══════════════════  1. FLOOR SLAB  ═════════════════════════
+
+fr = _mr(ROOM_W, ROOM_D); doc.recompute()
+fs = Arch.makeStructure(fr, height=SLAB_T)
+fs.Label = "Floor_Slab"; fs.IfcType = "Slab"; fs.Normal = V(0,0,-1)
+_sv(fs, (0.82, 0.80, 0.75)); S.append(fs); doc.recompute()
+
+
+# ═══════════════════  2. EXTERIOR WALLS  ═════════════════════
+
+bl = _ml(V(0,0,0), V(0,ROOM_D,0)); doc.recompute()
+wL = Arch.makeWall(bl, height=H_MAX, width=WALL_T)
+wL.Label="Wall_Left"; wL.Align="Left"; _sv(wL, WALL_CLR); S.append(wL)
+
+bl = _ml(V(ROOM_W,0,0), V(ROOM_W,ROOM_D,0)); doc.recompute()
+wR = Arch.makeWall(bl, height=H_MIN, width=WALL_T)
+wR.Label="Wall_Right"; wR.Align="Right"; _sv(wR, WALL_CLR); S.append(wR)
+
+p = [V(0,ROOM_D,0),V(ROOM_W,ROOM_D,0),V(ROOM_W,ROOM_D,H_MIN),
+     V(FLAT_W,ROOM_D,H_MAX),V(0,ROOM_D,H_MAX),V(0,ROOM_D,0)]
+bs = Part.Face(Part.makePolygon(p)).extrude(V(0,WALL_T,0))
+bb = _ap("_BackWP", bs); doc.recompute()
+wB = Arch.makeWall(bb); wB.Label="Wall_Back"; _sv(wB, WALL_CLR); S.append(wB)
+
+p = [V(0,0,0),V(ROOM_W,0,0),V(ROOM_W,0,H_MIN),
+     V(FLAT_W,0,H_MAX),V(0,0,H_MAX),V(0,0,0)]
+fs2 = Part.Face(Part.makePolygon(p)).extrude(V(0,-WALL_T,0))
+fb = _ap("_FrontWP", fs2); doc.recompute()
+wF = Arch.makeWall(fb); wF.Label="Wall_Front"; _sv(wF, WALL_CLR); S.append(wF)
+doc.recompute()
+
+
+# ═══════════════════  3. WINDOW  ═════════════════════════════
+
+try:
+    import ArchWindowPresets
+    win = ArchWindowPresets.makeWindowPreset("Fixed",WIN_W,WIN_H,
+          FRAME,FRAME,FRAME,FRAME,FRAME,0,0)
+except Exception:
+    ww = _mw([V(0,0,0),V(WIN_W,0,0),V(WIN_W,0,WIN_H),V(0,0,WIN_H)], closed=True)
+    doc.recompute(); win = Arch.makeWindow(ww)
+win.Label="Window_Back"; win.Hosts=[wB]
+win.Placement = App.Placement(V(WIN_X,ROOM_D+WALL_T/2,WIN_SILL),App.Rotation(V(1,0,0),90))
+_sv(win, (0.55,0.75,0.92), 50); S.append(win); doc.recompute()
+
+
+# ═══════════════════  4. ENTRY DOOR (right end of front wall) ═══
+
+try:
+    import ArchWindowPresets
+    dr = ArchWindowPresets.makeWindowPreset("Simple door",DOOR_W,DOOR_H,
+         FRAME,FRAME,FRAME,FRAME,FRAME,0,0)
+except Exception:
+    dw = _mw([V(0,0,0),V(DOOR_W,0,0),V(DOOR_W,0,DOOR_H),V(0,0,DOOR_H)], closed=True)
+    doc.recompute(); dr = Arch.makeWindow(dw)
+dr.Label="Door_Entry"; dr.Hosts=[wF]
+dr.Placement = App.Placement(V(DOOR_X,-WALL_T/2,0),App.Rotation(V(1,0,0),90))
+_sv(dr, (0.55,0.40,0.28)); S.append(dr); doc.recompute()
+
+
+# ═══════════════════  5. CEILING + VELUX  ════════════════════
+
+cp = [V(0,0,H_MAX),V(FLAT_W,0,H_MAX),V(ROOM_W,0,H_MIN),
+      V(ROOM_W,0,H_MIN+SLAB_T),V(FLAT_W,0,H_MAX+SLAB_T),
+      V(0,0,H_MAX+SLAB_T),V(0,0,H_MAX)]
+cs = Part.Face(Part.makePolygon(cp)).extrude(V(0,ROOM_D,0))
+
+sdx = ROOM_W - FLAT_W; sdz = H_MAX - H_MIN
+vcx = FLAT_W + sdx * 0.35; vcy = ROOM_D / 2
+vz  = H_MAX - (vcx - FLAT_W) / sdx * sdz
+vc = Part.makeBox(VELUX_W, VELUX_H, SLAB_T*4,
+     V(vcx-VELUX_W/2, vcy-VELUX_H/2, vz-SLAB_T*2))
+cs = cs.cut(vc)
+
+cb = _ap("_CeilP", cs); doc.recompute()
+ceil = Arch.makeStructure(cb); ceil.Label="Ceiling_Slab"; ceil.IfcType="Slab"
+_sv(ceil, (0.88,0.86,0.82), 40); S.append(ceil)
+
+vg = _ap("Velux_Glass", Part.makeBox(VELUX_W-80,VELUX_H-80,12,
+     V(vcx-VELUX_W/2+40, vcy-VELUX_H/2+40, vz-6)),
+     (0.50,0.70,0.90), 60)
+S.append(vg); doc.recompute()
+
+
+# ═══════════════════  6. PIPE CHASE  ═════════════════════════
+
+cr = _mr(CHASE_W, CHASE_D, App.Placement(V(CHASE_X,ROOM_D-CHASE_D,0),App.Rotation()))
+doc.recompute()
+ch = Arch.makeStructure(cr, height=H_MIN)
+ch.Label="Pipe_Chase"; ch.IfcType="Column"; _sv(ch,(0.85,0.83,0.80))
+S.append(ch); doc.recompute()
+
+
+# ═══════════════════  7. BATHROOM  ═══════════════════════════
+# Entry from the LONG wall (right partition, x=BATH_W)
+# WC on the LEFT (near x=0), shower on the RIGHT (near x=BATH_W)
+
+# Right partition (long wall along Y) — contains bathroom door
+bl = _ml(V(BATH_W,0,0), V(BATH_W,BATH_D,0)); doc.recompute()
+bwr = Arch.makeWall(bl, height=BATH_H, width=PART_T)
+bwr.Label="Bathroom_Wall_Right"; bwr.Align="Right"; _sv(bwr, PART_CLR); S.append(bwr)
+
+# Back partition (short wall along X, y=BATH_D) — no door here
+bl = _ml(V(0,BATH_D,0), V(BATH_W,BATH_D,0)); doc.recompute()
+bwb = Arch.makeWall(bl, height=BATH_H, width=PART_T)
+bwb.Label="Bathroom_Wall_Back"; bwb.Align="Left"; _sv(bwb, PART_CLR); S.append(bwb)
+
+# Bathroom door in RIGHT partition wall
+try:
+    import ArchWindowPresets
+    bd = ArchWindowPresets.makeWindowPreset("Simple door",BATH_DOOR_W,DOOR_H,
+         FRAME,FRAME,FRAME,FRAME,FRAME,0,0)
+except Exception:
+    bdw = _mw([V(0,0,0),V(BATH_DOOR_W,0,0),V(BATH_DOOR_W,0,DOOR_H),V(0,0,DOOR_H)], closed=True)
+    doc.recompute(); bd = Arch.makeWindow(bdw)
+bd.Label="Door_Bathroom"; bd.Hosts=[bwr]
+bd.Placement = App.Placement(V(BATH_W+PART_T/2, BATH_D/2-BATH_DOOR_W/2, 0),
+                              App.Rotation(V(0,0,1),90))
+_sv(bd, (0.55,0.40,0.28)); S.append(bd)
+
+# Bathroom ceiling
+bcr = _mr(BATH_W, BATH_D, App.Placement(V(0,0,BATH_H),App.Rotation()))
+doc.recompute()
+bc = Arch.makeStructure(bcr, height=PART_T)
+bc.Label="Bathroom_Ceiling"; bc.IfcType="Slab"; _sv(bc,(0.90,0.90,0.88)); S.append(bc)
+
+# WC — LEFT side of bathroom (near x=0)
+b = _ap("_WC", _box(FURN_GAP, FURN_GAP, 0, 400, 650, 420), (0.96,0.96,0.96))
+doc.recompute(); o = Arch.makeEquipment(b); o.Label="WC"; _sv(o,(0.96,0.96,0.96)); F.append(o)
+
+# Sink — left side, next to WC
+b = _ap("_Sink", _box(FURN_GAP, 750, 0, 450, 400, 850), (0.94,0.94,0.94))
+doc.recompute(); o = Arch.makeEquipment(b); o.Label="Bathroom_Sink"; _sv(o,(0.94,0.94,0.94)); F.append(o)
+
+# Shower — RIGHT side of bathroom (near x=BATH_W)
+b = _ap("_Shower", _box(BATH_W-900-FURN_GAP, FURN_GAP, 0, 900, 900, 50), (0.92,0.92,0.92))
+doc.recompute(); o = Arch.makeEquipment(b); o.Label="Shower"; _sv(o,(0.92,0.92,0.92)); F.append(o)
+
+doc.recompute()
+
+
+# ═══════════════════  8. MEZZANINE  ═════════════════════════
+
+mezz_top = MEZZ_Z + MEZZ_SLAB
+
+mr = _mr(BATH_W, BATH_D, App.Placement(V(0,0,MEZZ_Z),App.Rotation()))
+doc.recompute()
+ms = Arch.makeStructure(mr, height=MEZZ_SLAB)
+ms.Label="Mezzanine_Platform"; ms.IfcType="Slab"; _sv(ms,(0.70,0.58,0.42)); S.append(ms)
+
+# Railing — right edge
+b = _ap("_RailR", _box(BATH_W-MEZZ_RAIL_T,0,mezz_top, MEZZ_RAIL_T,BATH_D,MEZZ_RAIL), (0.25,0.25,0.25))
+doc.recompute(); o = Arch.makeEquipment(b); o.Label="Mezz_Rail_R"; _sv(o,(0.25,0.25,0.25)); F.append(o)
+
+# Railing — back edge with ladder gap
+LADDER_GAP = 500
+b = _ap("_RailB", _box(0,BATH_D-MEZZ_RAIL_T,mezz_top, BATH_W-LADDER_GAP,MEZZ_RAIL_T,MEZZ_RAIL), (0.25,0.25,0.25))
+doc.recompute(); o = Arch.makeEquipment(b); o.Label="Mezz_Rail_B"; _sv(o,(0.25,0.25,0.25)); F.append(o)
+
+# Bed
+bx = (BATH_W-BED_W)/2; by = (BATH_D-BED_D)/2
+b = _ap("_Bed", _box(bx,by,mezz_top, BED_W,BED_D,BED_H), (0.45,0.55,0.70))
+doc.recompute(); o = Arch.makeEquipment(b); o.Label="Bed"; _sv(o,(0.45,0.55,0.70)); F.append(o)
+
+# Ladder — ON estrade surface, leaning against bathroom back partition
+ladder_h = mezz_top - ESTRADE_H
+LX = ESTRADE_W / 2 - 200; LY = BATH_D + PART_T + 10
+lp = []
+rc = int(ladder_h / 280)
+for i in range(rc):
+    rz = ESTRADE_H + (i+1) * ladder_h / (rc+1)
+    lp.append(_box(LX, LY, rz, 400, 80, 30))
+lp.append(_box(LX, LY, ESTRADE_H, 40, 80, ladder_h))
+lp.append(_box(LX+360, LY, ESTRADE_H, 40, 80, ladder_h))
+b = _ap("_Ladder", Part.makeCompound(lp), (0.55,0.45,0.32))
+doc.recompute(); o = Arch.makeEquipment(b); o.Label="Ladder"; _sv(o,(0.55,0.45,0.32)); F.append(o)
+doc.recompute()
+
+
+# ═══════════════════  9. ESTRADE + WM + STAIRS + DESK + CHAIR ═
+
+estrade_y = BATH_D + PART_T   # stuck right behind bathroom
+
+# Estrade — solid box with WM cutout visible from front
+wm_bay_w = WM_W + 80
+est_solid = _box(0, estrade_y, 0, ESTRADE_W, ESTRADE_D, ESTRADE_H)
+wm_void   = _box(-10, estrade_y - 10, 0, wm_bay_w, ESTRADE_D - 30, WM_H + 40)
+est_cut = est_solid.cut(wm_void)
+eb = _ap("_Estrade", est_cut, (0.72,0.62,0.48))
+doc.recompute()
+estrade = Arch.makeStructure(eb)
+estrade.Label="Estrade"; estrade.IfcType="Slab"; _sv(estrade,(0.72,0.62,0.48)); S.append(estrade)
+
+# Washing machine under estrade
+b = _ap("_WM", _box(40, estrade_y+40, 0, WM_W, WM_D, WM_H), (0.92,0.92,0.92))
+doc.recompute(); o = Arch.makeEquipment(b); o.Label="Washing_Machine"; _sv(o,(0.92,0.92,0.92)); F.append(o)
+
+# Small staircase (3 steps) in front of estrade
+STEP_H = ESTRADE_H / 3
+STEP_D = 280
+STEP_W = 800
+stair_x = ESTRADE_W + 50
+stair_parts = []
+for i in range(3):
+    stair_parts.append(_box(stair_x, estrade_y + i * STEP_D,
+                            i * STEP_H, STEP_W, STEP_D, STEP_H))
+b = _ap("_Stairs", Part.makeCompound(stair_parts), (0.65,0.55,0.40))
+doc.recompute(); o = Arch.makeEquipment(b); o.Label="Stairs_Estrade"; _sv(o,(0.65,0.55,0.40)); F.append(o)
+
+# Desk ON TOP of estrade — compact
+desk_x = 200
+desk_y = estrade_y + ESTRADE_D / 2 - DESK_D / 2
+dz = ESTRADE_H
+dp = [
+    _box(desk_x, desk_y, dz + DESK_H - DESK_LEG, DESK_W, DESK_D, DESK_LEG),
+    _box(desk_x+50, desk_y+50, dz, DESK_LEG, DESK_LEG, DESK_H-DESK_LEG),
+    _box(desk_x+DESK_W-80, desk_y+50, dz, DESK_LEG, DESK_LEG, DESK_H-DESK_LEG),
+    _box(desk_x+50, desk_y+DESK_D-80, dz, DESK_LEG, DESK_LEG, DESK_H-DESK_LEG),
+    _box(desk_x+DESK_W-80, desk_y+DESK_D-80, dz, DESK_LEG, DESK_LEG, DESK_H-DESK_LEG),
+]
+b = _ap("_Desk", Part.makeCompound(dp), (0.60,0.50,0.38))
+doc.recompute(); o = Arch.makeEquipment(b); o.Label="Desk"; _sv(o,(0.60,0.50,0.38)); F.append(o)
+
+# Desk chair on estrade
+chair_x = desk_x + DESK_W + 100
+chair_y = desk_y + DESK_D / 2 - 220
+b = _ap("_Chair", _box(chair_x, chair_y, ESTRADE_H, 440, 440, 450), (0.30,0.30,0.30))
+doc.recompute(); o = Arch.makeEquipment(b); o.Label="Desk_Chair"; _sv(o,(0.30,0.30,0.30)); F.append(o)
+doc.recompute()
+
+
+# ═══════════════════  10. STORAGE (wall-mounted HIGH on LEFT WALL, corner) ══
+
+# Mounted on left wall (x=FURN_GAP), high up, between bathroom and back wall
+stor_z = WIN_SILL + 400
+stor_y = BATH_D + PART_T + 200
+sp = []
+sp.append(_box(STOR_X, stor_y, stor_z, STOR_D, 30, STOR_H))
+sp.append(_box(STOR_X, stor_y+STOR_W-30, stor_z, STOR_D, 30, STOR_H))
+for i in range(4):
+    sp.append(_box(STOR_X, stor_y, stor_z + i*STOR_H/3, STOR_D, STOR_W, 20))
+b = _ap("_Storage", Part.makeCompound(sp), (0.70,0.60,0.48))
+doc.recompute(); o = Arch.makeEquipment(b); o.Label="Storage_Corner_High"; _sv(o,(0.70,0.60,0.48)); F.append(o)
+doc.recompute()
+
+
+# ═══════════════════  11. SOFA (living room)  ════════════════
+
+# Sofa against right wall, facing into room
+sofa_x = ROOM_W - SOFA_D - FURN_GAP
+sofa_y = BATH_D + 300
+b_parts = [
+    _box(sofa_x, sofa_y, 120, SOFA_D, SOFA_W, SOFA_SEAT_H - 120),
+    _box(sofa_x + SOFA_D - 140, sofa_y, SOFA_SEAT_H, 140, SOFA_W, SOFA_BACK_H - SOFA_SEAT_H),
+    _box(sofa_x, sofa_y, 120, SOFA_D, 90, SOFA_SEAT_H + 40),
+    _box(sofa_x, sofa_y+SOFA_W-90, 120, SOFA_D, 90, SOFA_SEAT_H + 40),
+]
+b = _ap("_Sofa", Part.makeCompound(b_parts), (0.35,0.28,0.22))
+doc.recompute(); o = Arch.makeEquipment(b); o.Label="Sofa"; _sv(o,(0.35,0.28,0.22)); F.append(o)
+
+# Coffee table (in front of sofa)
+ct_x = sofa_x - 600
+ct_y = sofa_y + (SOFA_W - 500) / 2
+b = _ap("_CTable", _box(ct_x, ct_y, 0, 500, 900, 380), (0.60,0.48,0.33))
+doc.recompute(); o = Arch.makeEquipment(b); o.Label="Coffee_Table"; _sv(o,(0.60,0.48,0.33)); F.append(o)
+doc.recompute()
+
+
+# ═══════════════════  12. KITCHEN (BACK wall, right of window)  ═══
+
+kw = KITCHEN_END - KITCHEN_START
+ky = ROOM_D - COUNTER_D - FURN_GAP   # kitchen Y (against back wall)
+
+# Counter (excludes fridge zone)
+counter_w = kw - FRIDGE_W - 50
+b = _ap("_Counter", _box(KITCHEN_START, ky, 0, counter_w, COUNTER_D, COUNTER_H), (0.72,0.70,0.65))
+doc.recompute(); o = Arch.makeEquipment(b); o.Label="Kitchen_Counter"; _sv(o,(0.72,0.70,0.65)); F.append(o)
+
+# Upper cabinets
+b = _ap("_UCab", _box(KITCHEN_START, ky+50, UPPER_CAB_Z,
+    counter_w, COUNTER_D-50, UPPER_CAB_H), (0.68,0.66,0.62))
+doc.recompute(); o = Arch.makeEquipment(b); o.Label="Upper_Cabinets"; _sv(o,(0.68,0.66,0.62)); F.append(o)
+
+# Fridge (tall, rightmost)
+fx = KITCHEN_END - FRIDGE_W
+b = _ap("_Fridge", _box(fx, ky, 0, FRIDGE_W, FRIDGE_D, FRIDGE_H), (0.88,0.88,0.88))
+doc.recompute(); o = Arch.makeEquipment(b); o.Label="Fridge"; _sv(o,(0.88,0.88,0.88)); F.append(o)
+
+# Microwave ABOVE fridge
+b = _ap("_MW", _box(fx+50, ky+50, FRIDGE_H, MW_W, MW_D, MW_H), (0.30,0.30,0.30))
+doc.recompute(); o = Arch.makeEquipment(b); o.Label="Microwave"; _sv(o,(0.30,0.30,0.30)); F.append(o)
+
+# Sink (recessed into counter surface)
+sink_x = KITCHEN_START + 100
+b = _ap("_KSink", _box(sink_x, ky+80, COUNTER_H-50, 500, 400, 50), (0.80,0.82,0.85))
+doc.recompute(); o = Arch.makeEquipment(b); o.Label="Kitchen_Sink"; _sv(o,(0.80,0.82,0.85)); F.append(o)
+
+# Induction hob (on counter surface)
+hob_x = sink_x + 600
+b = _ap("_Hob", _box(hob_x, ky+80, COUNTER_H-10, 580, 510, 10), (0.15,0.15,0.15))
+doc.recompute(); o = Arch.makeEquipment(b); o.Label="Induction_Hob"; _sv(o,(0.15,0.15,0.15)); F.append(o)
+doc.recompute()
+
+
+# ═══════════════════  13. AC, SCONCES, PANEL  ════════════════
+
+# AC on back wall, near sofa (right side)
+ax = ROOM_W - AC_W - 300
+b = _ap("_AC", _box(ax, ROOM_D-AC_D, H_MIN-AC_H-200, AC_W, AC_D, AC_H), (0.96,0.96,0.96))
+doc.recompute(); o = Arch.makeEquipment(b); o.Label="AC_Clim"; _sv(o,(0.96,0.96,0.96)); F.append(o)
+
+lz = WIN_SILL + WIN_H/2 - LIGHT_H/2
+for tag, lx in [("L", WIN_X-LIGHT_W-150), ("R", WIN_X+WIN_W+150)]:
+    b = _ap(f"_Sc{tag}", _box(lx, ROOM_D-LIGHT_D, lz, LIGHT_W, LIGHT_D, LIGHT_H), (1.0,0.92,0.65))
+    doc.recompute(); o = Arch.makeEquipment(b); o.Label=f"Sconce_{tag}"; _sv(o,(1.0,0.92,0.65)); F.append(o)
+
+b = _ap("_Panel", _box(KITCHEN_START+100, FURN_GAP, 1500, PANEL_W, PANEL_D, PANEL_H), (0.50,0.50,0.50))
+doc.recompute(); o = Arch.makeEquipment(b); o.Label="Linky_Fibre"; _sv(o,(0.50,0.50,0.50)); F.append(o)
+
+
+# ═══════════════════  14. BIM HIERARCHY  ═════════════════════
+
+fl = Arch.makeFloor(S + F); fl.Label = "Level_0_RDC"
+bld = Arch.makeBuilding([fl]); bld.Label = "Studio_Apartment"
+site = Arch.makeSite([bld]); site.Label = "Site"
+doc.recompute()
+
+
+# ═══════════════════  15. ANNOTATIONS  ═══════════════════════
+
+try:
+    for txt, pos in [
+        ("Porte",           V(DOOR_X+DOOR_W/2, -400, DOOR_H+200)),
+        ("Fenêtre",         V(WIN_X+WIN_W/2, ROOM_D+300, WIN_SILL+WIN_H+200)),
+        ("Vélux",           V(vcx, vcy, vz+400)),
+        ("Estrade",         V(ESTRADE_W/2, estrade_y+ESTRADE_D/2, ESTRADE_H+150)),
+        ("Bureau",          V(desk_x+DESK_W/2, desk_y+DESK_D/2, ESTRADE_H+DESK_H+200)),
+        ("Lave-linge",      V(40+WM_W/2, estrade_y+40+WM_D/2, WM_H+100)),
+        ("Rangement",       V(STOR_X+STOR_W/2, stor_y+STOR_D/2, stor_z+STOR_H+150)),
+        ("Salle de bain",   V(BATH_W/2, BATH_D/2, BATH_H+200)),
+        ("Mezzanine+Lit",   V(BATH_W/2, BATH_D/2, mezz_top+BED_H+400)),
+        ("Canapé",          V(sofa_x+SOFA_D/2, sofa_y+SOFA_W/2, SOFA_BACK_H+200)),
+        ("Cuisine",         V(KITCHEN_START+kw/2, ky+COUNTER_D/2, COUNTER_H+200)),
+        ("Frigo",           V(fx+FRIDGE_W/2, ky+FRIDGE_D/2, FRIDGE_H+150)),
+        ("Évier",           V(sink_x+250, ky+280, COUNTER_H+200)),
+        ("Plaque",          V(hob_x+290, ky+280, COUNTER_H+200)),
+        ("Échelle",         V(LX+200, LY, ESTRADE_H+ladder_h/2)),
+        ("Escalier",        V(stair_x+STEP_W/2, estrade_y-STEP_D, ESTRADE_H/2)),
+        ("Clim",            V(ax+AC_W/2, ROOM_D, H_MIN-100)),
+    ]:
+        l = _mt([txt], pos); l.Label = txt
+        vo = getattr(l, "ViewObject", None)
+        if vo: vo.FontSize = 120; vo.TextColor = (0.15,0.15,0.15)
+except Exception:
+    pass
+
+
+# ═══════════════════  16. CLEANUP  ═══════════════════════════
+
+for obj in doc.Objects:
+    if obj.Label.startswith("_"):
+        vo = getattr(obj, "ViewObject", None)
+        if vo: vo.Visibility = False
+
+doc.recompute()
+
+try:
+    import FreeCADGui as Gui
+    Gui.activeDocument().activeView().viewIsometric()
+    Gui.SendMsgToActiveView("ViewFit")
+except Exception:
+    pass
+
+print("=" * 55)
+print("  Studio Apartment V2 (kitchen on window wall) — BIM model created")
+print(f"  Floor area      : {ROOM_W * ROOM_D / 1e6:.1f} m²")
+print(f"  Ceiling          : {H_MIN/1000:.2f} m → {H_MAX/1000:.2f} m")
+print(f"  Mezzanine        : {MEZZ_Z/1000:.2f} m")
+print(f"  Estrade          : {ESTRADE_H/1000:.2f} m (WM underneath)")
+print(f"  Objects          : {len(doc.Objects)}")
+print("=" * 55)
